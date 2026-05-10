@@ -1,30 +1,144 @@
-# React + TypeScript + Vite
+# CUTE HELPER
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+> A transparent, always-on-top desktop AI companion that floats on your screen, listens to your voice, reads your screen, and guides you through tasks one step at a time — without touching your mouse or keyboard.
 
-Currently, two official plugins are available:
+---
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## What is this?
 
-## Expanding the ESLint configuration
+Most AI tools do the work for you. CUTE HELPER doesn't.
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
+It sits on your screen as a floating mascot. When you get stuck, you click it and speak your question. It listens, thinks, and tells you exactly what to do next — one step at a time. You stay in control. You learn. You don't become dependent.
 
-- Configure the top-level `parserOptions` property like this:
+This is an MVP in active development. Screen reading, animated character, and memory are coming next.
 
-```js
-export default {
-  // other rules...
-  parserOptions: {
-    ecmaVersion: 'latest',
-    sourceType: 'module',
-    project: ['./tsconfig.json', './tsconfig.node.json'],
-    tsconfigRootDir: __dirname,
-  },
-}
+---
+
+## Features (MVP)
+
+- Transparent, frameless Electron window — lives on your desktop without covering anything
+- Always-on-top with full click-through on transparent areas
+- Drag to any corner of your screen with edge clamping (never goes off-screen)
+- One-click voice input via MediaRecorder API
+- Whisper transcription via Groq — fast, accurate, free tier
+- LLaMA 3.1 reasoning via Groq — contextual answers, not generic responses
+- Responds in the same language you spoke in
+- Animated character states — idle, listening, thinking, talking
+- Glassmorphism response panel with typewriter animation
+- Dynamic panel placement — appears left or right based on available screen space
+- Auto-dismisses after response is fully read
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Desktop shell | Electron |
+| UI | React + TypeScript + Vite |
+| Voice input | MediaRecorder API |
+| Speech-to-text | Groq Whisper (`whisper-large-v3-turbo`) |
+| LLM | Groq LLaMA (`llama-3.1-8b-instant`) |
+| Styling | Inline CSS + CSS animations |
+| IPC | Electron contextBridge |
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js v18 or higher
+- npm
+- A [Groq API key](https://console.groq.com) (free)
+
+### Installation
+
+```bash
+git clone https://github.com/ShivamSharma6214/CUTE_HELPER.git
+cd CUTE_HELPER
+npm install
 ```
 
-- Replace `plugin:@typescript-eslint/recommended` to `plugin:@typescript-eslint/recommended-type-checked` or `plugin:@typescript-eslint/strict-type-checked`
-- Optionally add `plugin:@typescript-eslint/stylistic-type-checked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and add `plugin:react/recommended` & `plugin:react/jsx-runtime` to the `extends` list
+### Environment Setup
+
+Create a `.env` file in the project root:
+
+```
+VITE_GROQ_API_KEY=your_groq_api_key_here
+```
+
+### Run in Development
+
+```bash
+npm run dev
+```
+
+### Build for Production
+
+```bash
+npm run build
+```
+
+---
+
+## Project Structure
+
+```
+CUTE HELPER/
+├── electron/
+│   ├── main.ts          # Electron main process — window, IPC handlers
+│   └── preload.ts       # Context bridge — exposes APIs to renderer
+├── src/
+│   ├── App.tsx          # Main UI — mascot, voice input, response panel
+│   ├── App.css          # Base styles
+│   └── main.tsx         # React entry point
+├── public/
+├── .env                 # API keys (not committed)
+└── package.json
+```
+
+---
+
+## Roadmap
+
+### Phase 1 — Floating Voice Assistant ✅
+Transparent overlay, voice input, Whisper transcription, LLM response, character states, response panel
+
+### Phase 2 — Screen Reading 🔨
+Screenshot via `desktopCapturer`, vision model integration, context-aware responses for whatever is on screen
+
+### Phase 3 — Animated Character
+Replace placeholder ball with a rigged 2D character using Rive — expressions, blinking, talking animation
+
+### Phase 4 — Intelligence Layer
+Session memory, step-by-step guidance mode, task detection, local model support via Ollama
+
+### Phase 5 — Productisation
+Installer, auto-update, settings panel, onboarding, multilingual support
+
+---
+
+## Why Groq?
+
+Groq's free tier provides enough throughput for development and single-user testing without cost. The same API key handles both Whisper transcription and LLaMA chat completions. When screen reading is added, the vision model will be swapped in on the same key.
+
+---
+
+## Known Limitations (MVP)
+
+- Windows only (Linux and macOS untested)
+- No persistent memory between sessions yet
+- No screen reading yet (Phase 2)
+- Character is a placeholder ball — full Rive character coming in Phase 3
+- Whisper may hallucinate on music or background noise — speak directly into mic for best results
+
+---
+
+## License
+
+MIT
+
+---
+
+Built by [Shivam Sharma](https://github.com/ShivamSharma6214)
