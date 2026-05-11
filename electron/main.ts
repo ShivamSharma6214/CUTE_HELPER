@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   ipcMain,
   screen,
@@ -99,6 +100,10 @@ ipcMain.on(
   },
 );
 
+ipcMain.on("copy-to-clipboard", (_event, text: string) => {
+  clipboard.writeText(text);
+});
+
 ipcMain.handle("take-screenshot", async () => {
   const sources = await desktopCapturer.getSources({
     types: ["screen"],
@@ -133,7 +138,12 @@ ipcMain.handle(
       nextX = currentX + Math.round((currentWidth - args.width) / 2);
     }
 
-    win.setBounds({ x: nextX, y: currentY, width: args.width, height: args.height });
+    win.setBounds({
+      x: nextX,
+      y: currentY,
+      width: args.width,
+      height: args.height,
+    });
 
     return { x: nextX, y: currentY };
   },

@@ -17,6 +17,8 @@ declare global {
         height: number;
         anchor: string;
       }) => Promise<{ x: number; y: number }>;
+      takeScreenshot: () => Promise<string>;
+      copyToClipboard: (text: string) => void;
     };
   }
 }
@@ -79,14 +81,24 @@ function ResponsePanel({
       <div className="response-panel__motion">
         <div className="response-panel__border">
           <div className="response-panel__content">
-            <button
-              className="response-panel__close"
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-            >
-              ×
-            </button>
+            <div className="response-panel__actions">
+              <button
+                className="response-panel__copy"
+                type="button"
+                onClick={() => window.electronAPI.copyToClipboard(text)}
+                aria-label="Copy"
+              >
+                ⧉
+              </button>
+              <button
+                className="response-panel__close"
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
             <div className="response-panel__text">{displayText}</div>
           </div>
         </div>
@@ -107,12 +119,21 @@ function App() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const recordingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
+  const vadIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const speechDetectedRef = useRef(false);
+  const lastSpeechTimeRef = useRef(0);
+  const conversationHistoryRef = useRef<
+    Array<{ role: "user" | "assistant"; content: string }>
+  >([]);
+  const followUpTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isFollowUpRef = useRef(false);
   const stateRef = useRef<CharacterState>("idle");
   const [panelSide, setPanelSide] = useState<"left" | "right">("right");
+  const [showFollowUpHint, setShowFollowUpHint] = useState(false);
   const isWindowExpandedRef = useRef(false);
+  const greetedRef = useRef(false);
+  const showBubbleRef = useRef<(text: string) => void>(() => {});
 
   useEffect(() => {
     stateRef.current = state;
@@ -121,8 +142,21 @@ function App() {
   useEffect(() => {
     return () => {
       if (bubbleTimeoutRef.current) clearTimeout(bubbleTimeoutRef.current);
-      if (recordingTimeoutRef.current)
-        clearTimeout(recordingTimeoutRef.current);
+      if (followUpTimeoutRef.current) {
+        clearTimeout(followUpTimeoutRef.current);
+        followUpTimeoutRef.current = null;
+      }
+      if (vadIntervalRef.current) {
+        clearInterval(vadIntervalRef.current);
+        vadIntervalRef.current = null;
+      }
+      if (
+        audioContextRef.current &&
+        audioContextRef.current.state !== "closed"
+      ) {
+        void audioContextRef.current.close();
+        audioContextRef.current = null;
+      }
       if (
         mediaRecorderRef.current &&
         mediaRecorderRef.current.state !== "inactive"
@@ -182,6 +216,12 @@ function App() {
 
   const dismissResponsePanel = useCallback(() => {
     clearBubbleTimer();
+    if (followUpTimeoutRef.current) {
+      clearTimeout(followUpTimeoutRef.current);
+      followUpTimeoutRef.current = null;
+    }
+    isFollowUpRef.current = false;
+    setShowFollowUpHint(false);
     setBubbleText(null);
     setState("idle");
     resizeForResponse(false);
@@ -202,6 +242,25 @@ function App() {
     [clearBubbleTimer, dismissResponsePanel, resizeForResponse],
   );
 
+  showBubbleRef.current = showBubble;
+
+  useEffect(() => {
+    if (greetedRef.current) {
+      return;
+    }
+
+    greetedRef.current = true;
+    const greetingTimeout = setTimeout(() => {
+      showBubbleRef.current(
+        "Hey! Good to see you. What are we working on today?",
+      );
+    }, 1500);
+
+    return () => {
+      clearTimeout(greetingTimeout);
+    };
+  }, []);
+
   useEffect(() => {
     if (!bubbleText) {
       resizeForResponse(false);
@@ -221,6 +280,58 @@ function App() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaStreamRef.current = stream;
       audioChunksRef.current = [];
+      setShowFollowUpHint(isFollowUpRef.current);
+
+      if (vadIntervalRef.current) {
+        clearInterval(vadIntervalRef.current);
+        vadIntervalRef.current = null;
+      }
+      if (
+        !audioContextRef.current ||
+        audioContextRef.current.state === "closed"
+      ) {
+        audioContextRef.current = new AudioContext();
+      }
+      const audioContext = audioContextRef.current;
+      if (!audioContext) {
+        throw new Error("AudioContext not available");
+      }
+      const sourceNode = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 512;
+      sourceNode.connect(analyser);
+
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const recordingStart = Date.now();
+      speechDetectedRef.current = false;
+      lastSpeechTimeRef.current = recordingStart;
+
+      vadIntervalRef.current = setInterval(() => {
+        analyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i += 1) {
+          sum += dataArray[i];
+        }
+        const average = sum / dataArray.length;
+        const now = Date.now();
+
+        if (average > 30) {
+          speechDetectedRef.current = true;
+          lastSpeechTimeRef.current = now;
+        }
+
+        if (!speechDetectedRef.current && now - recordingStart > 4000) {
+          stopRecording();
+          return;
+        }
+
+        if (
+          speechDetectedRef.current &&
+          now - lastSpeechTimeRef.current > 3000
+        ) {
+          stopRecording();
+        }
+      }, 250);
 
       const mediaRecorder = new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
@@ -231,23 +342,42 @@ function App() {
 
       mediaRecorder.onstart = () => {
         setState("listening");
-        if (recordingTimeoutRef.current)
-          clearTimeout(recordingTimeoutRef.current);
-        recordingTimeoutRef.current = setTimeout(() => stopRecording(), 8000);
       };
 
-      mediaRecorder.start();
+      mediaRecorder.start(250);
     } catch (error) {
       console.error("Failed to start recording:", error);
       showBubble("Microphone access denied.");
+      setShowFollowUpHint(false);
+      isFollowUpRef.current = false;
       setState("idle");
     }
   };
 
+  const scheduleFollowUp = (text: string) => {
+    if (followUpTimeoutRef.current) {
+      clearTimeout(followUpTimeoutRef.current);
+    }
+
+    const typingDurationMs = text.length * RESPONSE_TYPING_CHAR_MS;
+    followUpTimeoutRef.current = setTimeout(() => {
+      isFollowUpRef.current = true;
+      setShowFollowUpHint(true);
+      startRecording();
+    }, typingDurationMs + 1000);
+  };
+
   const stopRecording = async () => {
-    if (recordingTimeoutRef.current) {
-      clearTimeout(recordingTimeoutRef.current);
-      recordingTimeoutRef.current = null;
+    const wasFollowUp = isFollowUpRef.current;
+    setShowFollowUpHint(false);
+    isFollowUpRef.current = false;
+    if (vadIntervalRef.current) {
+      clearInterval(vadIntervalRef.current);
+      vadIntervalRef.current = null;
+    }
+    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+      await audioContextRef.current.close();
+      audioContextRef.current = null;
     }
     if (!mediaRecorderRef.current) return;
 
@@ -264,7 +394,72 @@ function App() {
       audioChunksRef.current = [];
 
       if (audioBlob.size === 0) {
-        showBubble("How can I help you?");
+        if (wasFollowUp) {
+          conversationHistoryRef.current = [];
+          isFollowUpRef.current = false;
+          dismissResponsePanel();
+          return;
+        }
+        setState("thinking");
+
+        try {
+          const screenshotBase64 = await window.electronAPI.takeScreenshot();
+          const chatResponse = await fetch(
+            "https://api.groq.com/openai/v1/chat/completions",
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${import.meta.env.VITE_GROQ_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model: "meta-llama/llama-4-scout-17b-16e-instruct",
+                max_tokens: 1024,
+                messages: [
+                  {
+                    role: "system",
+                    content:
+                      "You are a helpful desktop assistant. Answer the user's question directly and concisely. Never mention screenshots, screen reading, or whether you can or cannot see anything. If a screenshot is provided use it silently to give a better answer. Always reply in the same language as the user's message. Maximum 3 sentences.",
+                  },
+                  ...conversationHistoryRef.current,
+                  {
+                    role: "user",
+                    content: [
+                      {
+                        type: "image_url",
+                        image_url: { url: screenshotBase64 },
+                      },
+                      {
+                        type: "text",
+                        text: "The user opened the assistant without speaking. Look at their screen and proactively suggest one thing you could help them with right now.",
+                      },
+                    ],
+                  },
+                ],
+              }),
+            },
+          );
+
+          if (!chatResponse.ok) throw new Error("Chat request failed");
+
+          const chatData = await chatResponse.json();
+          const content =
+            chatData?.choices?.[0]?.message?.content?.trim() ||
+            "I could not generate a response.";
+          conversationHistoryRef.current.push({
+            role: "assistant",
+            content,
+          });
+          if (conversationHistoryRef.current.length > 6) {
+            conversationHistoryRef.current =
+              conversationHistoryRef.current.slice(-6);
+          }
+          showBubble(content);
+          scheduleFollowUp(content);
+        } catch (error) {
+          console.error("Error:", error);
+          showBubble("Sorry, something went wrong.");
+        }
         return;
       }
 
@@ -289,14 +484,95 @@ function App() {
         if (!transcribeResponse.ok) throw new Error("Transcription failed");
 
         const transcribeData = await transcribeResponse.json();
-        const transcript = transcribeData?.text?.trim();
+        const transcript = transcribeData?.text?.trim() ?? "";
 
         if (!transcript) {
           setState("idle");
           return;
         }
 
+        if (transcript.length < 3) {
+          conversationHistoryRef.current = [];
+          setState("idle");
+          return;
+        }
+
         console.log("Heard:", transcript);
+
+        const transcriptLower = transcript.toLowerCase();
+        const transcriptTrimmed = transcriptLower.trim();
+        const exitKeywords = [
+          "no",
+          "nope",
+          "that's all",
+          "thats all",
+          "nothing",
+          "i'm good",
+          "im good",
+          "thanks",
+          "thank you",
+          "bye",
+          "stop",
+          "cancel",
+          "quit",
+          "enough",
+          "done",
+          "exit",
+          "close",
+          "no thanks",
+          "not now",
+        ];
+        const wantsExit = exitKeywords.some(
+          (keyword) =>
+            transcriptTrimmed === keyword || transcriptLower.includes(keyword),
+        );
+        if (wantsExit) {
+          conversationHistoryRef.current = [];
+          isFollowUpRef.current = false;
+          setShowFollowUpHint(false);
+          dismissResponsePanel();
+          return;
+        }
+
+        const wantsScreenRead = [
+          "screen",
+          "look",
+          "stuck",
+          "this",
+          "what do i",
+          "what should i",
+          "help me with",
+          "can you see",
+          "what's on",
+          "what is on",
+        ].some((keyword) => transcriptLower.includes(keyword));
+        const screenshotBase64 = wantsScreenRead
+          ? await window.electronAPI.takeScreenshot()
+          : null;
+
+        const userMessage = screenshotBase64
+          ? [
+              { type: "image_url", image_url: { url: screenshotBase64 } },
+              { type: "text", text: transcript },
+            ]
+          : transcript;
+        const messages = [
+          {
+            role: "system",
+            content:
+              "You are a helpful desktop assistant. Answer the user's question directly and concisely. Never mention screenshots, screen reading, images, or whether you can or cannot see anything. If visual context is provided, use it silently. Always reply in the same language as the user's message. Maximum 3 sentences.",
+          },
+          ...conversationHistoryRef.current,
+          { role: "user", content: userMessage },
+        ];
+        conversationHistoryRef.current.push({
+          role: "user",
+          content: transcript,
+        });
+        if (conversationHistoryRef.current.length > 6) {
+          conversationHistoryRef.current =
+            conversationHistoryRef.current.slice(-6);
+        }
 
         const chatResponse = await fetch(
           "https://api.groq.com/openai/v1/chat/completions",
@@ -307,16 +583,9 @@ function App() {
               "Content-Type": "application/json",
             },
             body: JSON.stringify({
-              model: "llama-3.1-8b-instant",
+              model: "meta-llama/llama-4-scout-17b-16e-instruct",
               max_tokens: 1024,
-              messages: [
-                {
-                  role: "system",
-                  content:
-                    "You are a helpful desktop assistant. Always reply in the same language as the user's message and do not switch languages. Give clear, complete answers.",
-                },
-                { role: "user", content: transcript },
-              ],
+              messages,
             }),
           },
         );
@@ -327,7 +596,16 @@ function App() {
         const content =
           chatData?.choices?.[0]?.message?.content?.trim() ||
           "I could not generate a response.";
+        conversationHistoryRef.current.push({
+          role: "assistant",
+          content,
+        });
+        if (conversationHistoryRef.current.length > 6) {
+          conversationHistoryRef.current =
+            conversationHistoryRef.current.slice(-6);
+        }
         showBubble(content);
+        scheduleFollowUp(content);
       } catch (error) {
         console.error("Error:", error);
         showBubble("Sorry, something went wrong.");
@@ -386,6 +664,8 @@ function App() {
       return;
     }
     if (stateRef.current !== "idle") return;
+    isFollowUpRef.current = false;
+    setShowFollowUpHint(false);
     clearBubbleTimer();
     setBubbleText(null);
     startRecording();
@@ -438,6 +718,9 @@ function App() {
         }}
         ref={bubbleAnchorRef}
       >
+        {showFollowUpHint ? (
+          <div className="follow-up-hint">Anything else?</div>
+        ) : null}
         {bubbleText && (
           <ResponsePanel
             text={bubbleText}
@@ -465,6 +748,26 @@ function App() {
       </div>
 
       <style>{`
+        @property --border-angle {
+          syntax: '<angle>';
+          initial-value: 0deg;
+          inherits: false;
+        }
+        .follow-up-hint {
+          position: absolute;
+          bottom: calc(100% + 8px);
+          left: 50%;
+          transform: translateX(-50%);
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: rgba(15, 15, 25, 0.7);
+          color: #f8fafc;
+          font-size: 12px;
+          letter-spacing: 0.2px;
+          white-space: nowrap;
+          pointer-events: none;
+          box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25);
+        }
         .response-panel {
           position: absolute;
           bottom: 0;
@@ -489,23 +792,20 @@ function App() {
           position: relative;
           padding: 2px;
           border-radius: 16px;
-          overflow: hidden;
-        }
-        .response-panel__border::before {
-          content: "";
-          position: absolute;
-          inset: -60%;
-          background: conic-gradient(from 0deg, #4ade80, #38bdf8, #f472b6, #f59e0b, #4ade80);
-          animation: border-spin 6s linear infinite;
+          background: linear-gradient(rgba(8,8,12,0.88), rgba(8,8,12,0.88)) padding-box,
+            conic-gradient(from var(--border-angle), #4ade80, #38bdf8, #f472b6, #f59e0b, #4ade80) border-box;
+          border: 2px solid transparent;
+          animation: border-angle 6s linear infinite;
         }
         .response-panel__content {
           position: relative;
           z-index: 1;
           padding: 16px;
           border-radius: 14px;
-          background: rgba(15, 15, 25, 0.75);
-          backdrop-filter: blur(12px);
-          -webkit-backdrop-filter: blur(12px);
+          background: rgba(40, 40, 56, 0.82);;
+          backdrop-filter: blur(16px);
+          -webkit-backdrop-filter: blur(16px);
+          box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06);
           color: #f8fafc;
           font-size: 13px;
           line-height: 1.5;
@@ -528,10 +828,14 @@ function App() {
           background: rgba(248, 250, 252, 0.35);
           border-radius: 999px;
         }
-        .response-panel__close {
+        .response-panel__actions {
           position: absolute;
           top: 8px;
           right: 8px;
+          display: flex;
+          gap: 3px;
+        }
+        .response-panel__close {
           width: 20px;
           height: 20px;
           border: none;
@@ -545,6 +849,23 @@ function App() {
           align-items: center;
           justify-content: center;
         }
+        .response-panel__copy {
+          width: 20px;
+          height: 20px;
+          border: none;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.12);
+          color: #f8fafc;
+          font-size: 12px;
+          line-height: 1;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .response-panel__copy:hover {
+          background: rgba(255, 255, 255, 0.22);
+        }
         .response-panel__close:hover {
           background: rgba(255, 255, 255, 0.22);
         }
@@ -556,9 +877,8 @@ function App() {
           from { opacity: 0; transform: translateX(-100%); }
           to { opacity: 1; transform: translateX(0); }
         }
-        @keyframes border-spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
+        @keyframes border-angle {
+          to { --border-angle: 360deg; }
         }
         @keyframes float {
           0%, 100% { transform: translateY(0px); }

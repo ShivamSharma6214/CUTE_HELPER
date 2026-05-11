@@ -38,4 +38,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   resizeWindow(options: { width: number; height: number; anchor: string }) {
     return ipcRenderer.invoke("resize-window", options);
   },
+  copyToClipboard(text: string) {
+    return ipcRenderer.send("copy-to-clipboard", text);
+  },
 });
