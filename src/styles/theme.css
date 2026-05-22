@@ -1,0 +1,45 @@
+@import url("https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap");
+
+:root {
+  color-scheme: dark;
+  font-family: "Space Grotesk", "Outfit", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  --font-display: "Outfit", "Space Grotesk", sans-serif;
+  --font-body: "Space Grotesk", "Outfit", sans-serif;
+
+  --text-primary: #e8ecf8;
+  --text-muted: rgba(232, 236, 248, 0.64);
+  --text-faint: rgba(232, 236, 248, 0.45);
+
+  --bg-0: #0a0b12;
+  --bg-1: #121422;
+  --bg-2: #1b1d2f;
+
+  --surface: rgba(18, 20, 32, 0.72);
+  --surface-strong: rgba(18, 20, 32, 0.92);
+  --surface-weak: rgba(18, 20, 32, 0.48);
+
+  --border-soft: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  --accent-1: #6be5ff;
+  --accent-2: #7aa2ff;
+  --accent-3: #b58cff;
+
+  --glow-1: rgba(123, 92, 255, 0.45);
+  --glow-2: rgba(92, 180, 255, 0.45);
+  --glow-3: rgba(123, 255, 210, 0.35);
+
+  --shadow-soft: 0 18px 40px rgba(0, 0, 0, 0.35);
+  --shadow-strong: 0 28px 60px rgba(0, 0, 0, 0.55);
+
+  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+* {
+  box-sizing: border-box;
+}

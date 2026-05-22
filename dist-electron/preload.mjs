@@ -38,5 +38,14 @@ electron.contextBridge.exposeInMainWorld("electronAPI", {
   },
   copyToClipboard(text) {
     return electron.ipcRenderer.send("copy-to-clipboard", text);
+  },
+  openSettings() {
+    return electron.ipcRenderer.invoke("open-settings");
+  },
+  getAppSettings() {
+    return electron.ipcRenderer.invoke("app-settings-get");
+  },
+  updateAppSettings(patch) {
+    return electron.ipcRenderer.invoke("app-settings-update", patch);
   }
 });

@@ -1,5 +1,5 @@
-import { ipcMain, clipboard, desktopCapturer, app, BrowserWindow, session, screen } from "electron";
-import { readFileSync, writeFileSync } from "node:fs";
+import { ipcMain, clipboard, desktopCapturer, BrowserWindow, app, session, nativeImage, Tray, Menu, screen } from "electron";
+import { writeFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 const __dirname$1 = path.dirname(fileURLToPath(import.meta.url));
@@ -10,12 +10,55 @@ const RENDERER_DIST = path.join(process.env.APP_ROOT, "dist");
 const isDev = Boolean(VITE_DEV_SERVER_URL);
 process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, "public") : RENDERER_DIST;
 let win;
+let settingsWindow = null;
+let tray = null;
 const WINDOW_WIDTH = 320;
 const WINDOW_HEIGHT = 480;
 const BUBBLE_SIZE = 70;
 const BUBBLE_CONTAINER_HEIGHT = 120;
 const BUBBLE_BOTTOM_OFFSET = 20;
+const ORB_VISUAL_SCALE = 1.8;
+const ORB_VISUAL_SIZE = BUBBLE_SIZE * ORB_VISUAL_SCALE;
+const WINDOW_EDGE_MARGIN = 3;
+const SETTINGS_WINDOW_WIDTH = 980;
+const SETTINGS_WINDOW_HEIGHT = 720;
+const APP_SETTINGS_FILE = "app-settings.json";
+const MAX_DEBUG_LOGS = 500;
+let debugLogStore = [];
+let appSettings = {
+  launchAtLogin: false,
+  startHidden: false,
+  trayQuickActions: true,
+  defaultWorkspace: "",
+  lastWindowPosition: null
+};
+let positionSaveTimer = null;
+const normalizeDebugLogEntry = (entry) => {
+  if (!entry || typeof entry !== "object") return null;
+  const raw = entry;
+  if (typeof raw.message !== "string") return null;
+  return {
+    id: typeof raw.id === "string" && raw.id.length > 0 ? raw.id : `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+    ts: typeof raw.ts === "number" ? raw.ts : Date.now(),
+    level: raw.level ?? "info",
+    category: raw.category ?? "info",
+    message: raw.message,
+    stack: raw.stack,
+    source: raw.source
+  };
+};
+const pushDebugLogs = (entries) => {
+  if (entries.length === 0) return;
+  debugLogStore.push(...entries);
+  if (debugLogStore.length > MAX_DEBUG_LOGS) {
+    debugLogStore = debugLogStore.slice(-MAX_DEBUG_LOGS);
+  }
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send("debug-log-batch", entries);
+  }
+};
 const getPermissionStorePath = () => path.join(app.getPath("userData"), "permissions.json");
+const getAppSettingsPath = () => path.join(app.getPath("userData"), APP_SETTINGS_FILE);
 const readPermissionStore = () => {
   try {
     const raw = readFileSync(getPermissionStorePath(), "utf8");
@@ -30,6 +73,143 @@ const writePermissionStore = (store) => {
   } catch {
   }
 };
+const sanitizeOverlayPosition = (value) => {
+  if (!value || typeof value !== "object") return null;
+  const raw = value;
+  if (typeof raw.x !== "number" || typeof raw.y !== "number") return null;
+  return { x: raw.x, y: raw.y };
+};
+const normalizeAppSettings = (raw) => {
+  if (!raw || typeof raw !== "object") return { ...appSettings };
+  const obj = raw;
+  return {
+    launchAtLogin: typeof obj.launchAtLogin === "boolean" ? obj.launchAtLogin : appSettings.launchAtLogin,
+    startHidden: typeof obj.startHidden === "boolean" ? obj.startHidden : appSettings.startHidden,
+    trayQuickActions: typeof obj.trayQuickActions === "boolean" ? obj.trayQuickActions : appSettings.trayQuickActions,
+    defaultWorkspace: typeof obj.defaultWorkspace === "string" ? obj.defaultWorkspace : appSettings.defaultWorkspace,
+    lastWindowPosition: sanitizeOverlayPosition(obj.lastWindowPosition)
+  };
+};
+const readAppSettings = () => {
+  try {
+    const raw = readFileSync(getAppSettingsPath(), "utf8");
+    const parsed = JSON.parse(raw);
+    return normalizeAppSettings(parsed);
+  } catch {
+    return { ...appSettings };
+  }
+};
+const writeAppSettings = (settings) => {
+  try {
+    writeFileSync(getAppSettingsPath(), JSON.stringify(settings), "utf8");
+  } catch {
+  }
+};
+const scheduleSaveWindowPosition = (position) => {
+  if (positionSaveTimer) clearTimeout(positionSaveTimer);
+  positionSaveTimer = setTimeout(() => {
+    positionSaveTimer = null;
+    appSettings = { ...appSettings, lastWindowPosition: position };
+    writeAppSettings(appSettings);
+  }, 180);
+};
+const applyLaunchAtLoginSetting = (enabled) => {
+  app.setLoginItemSettings({ openAtLogin: enabled });
+};
+const getOrbBoundsForWindow = (width, height) => {
+  const bubbleCenterX = width / 2;
+  const bubbleCenterY = height - BUBBLE_BOTTOM_OFFSET - BUBBLE_CONTAINER_HEIGHT / 2;
+  const orbRadius = ORB_VISUAL_SIZE / 2;
+  return {
+    orbLeft: bubbleCenterX - orbRadius,
+    orbRight: bubbleCenterX + orbRadius,
+    orbTop: bubbleCenterY - orbRadius,
+    orbBottom: bubbleCenterY + orbRadius,
+    bubbleCenterY
+  };
+};
+const clampWindowPositionToDisplay = (x, y, width, height) => {
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(x + width / 2),
+    y: Math.round(y + height / 2)
+  });
+  const area = display.workArea;
+  const orb = getOrbBoundsForWindow(width, height);
+  const minX = area.x + WINDOW_EDGE_MARGIN - orb.orbLeft;
+  const maxX = area.x + area.width - WINDOW_EDGE_MARGIN - orb.orbRight;
+  const minY = area.y + WINDOW_EDGE_MARGIN - orb.orbTop;
+  const maxY = area.y + area.height - WINDOW_EDGE_MARGIN - orb.orbBottom;
+  const clampAxis = (value, min, max) => {
+    if (max < min) return min;
+    return Math.min(Math.max(value, min), max);
+  };
+  return {
+    x: Math.round(clampAxis(x, minX, maxX)),
+    y: Math.round(clampAxis(y, minY, maxY))
+  };
+};
+const getDefaultOverlayPosition = (width, height) => {
+  const primary = screen.getPrimaryDisplay();
+  const area = primary.workArea;
+  const orb = getOrbBoundsForWindow(width, height);
+  const x = area.x + area.width - WINDOW_EDGE_MARGIN - orb.orbRight;
+  const centerY = area.y + Math.round(area.height / 2);
+  const y = centerY - orb.bubbleCenterY;
+  return clampWindowPositionToDisplay(x, y, width, height);
+};
+const resolveOverlayStartPosition = (width, height) => {
+  const saved = appSettings.lastWindowPosition;
+  if (!saved) return getDefaultOverlayPosition(width, height);
+  return clampWindowPositionToDisplay(saved.x, saved.y, width, height);
+};
+const sanitizeAppSettingsPatch = (patch) => {
+  if (!patch || typeof patch !== "object") return {};
+  const raw = patch;
+  const next = {};
+  if (typeof raw.launchAtLogin === "boolean") {
+    next.launchAtLogin = raw.launchAtLogin;
+  }
+  if (typeof raw.startHidden === "boolean") {
+    next.startHidden = raw.startHidden;
+  }
+  if (typeof raw.trayQuickActions === "boolean") {
+    next.trayQuickActions = raw.trayQuickActions;
+  }
+  if (typeof raw.defaultWorkspace === "string") {
+    next.defaultWorkspace = raw.defaultWorkspace;
+  }
+  return next;
+};
+const toggleOverlayVisibility = () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isVisible()) {
+    win.hide();
+  } else {
+    win.show();
+  }
+};
+const updateTrayMenu = () => {
+  if (!tray) return;
+  const template = [];
+  if (appSettings.trayQuickActions) {
+    template.push(
+      {
+        label: "Show / Hide",
+        click: () => toggleOverlayVisibility()
+      },
+      {
+        label: "Settings",
+        click: () => createSettingsWindow()
+      },
+      { type: "separator" }
+    );
+  }
+  template.push({
+    label: "Quit",
+    click: () => app.quit()
+  });
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+};
 ipcMain.on("set-ignore-mouse", (_event, value) => {
   if (!win || win.isDestroyed()) {
     return;
@@ -43,25 +223,34 @@ ipcMain.on(
       return;
     }
     const bounds = win.getBounds();
-    const display = screen.getDisplayMatching(bounds);
-    const { bounds: displayBounds } = display;
-    const bubbleCenterX = bounds.width / 2;
-    const bubbleCenterY = bounds.height - BUBBLE_BOTTOM_OFFSET - BUBBLE_CONTAINER_HEIGHT / 2;
-    const bubbleLeft = bubbleCenterX - BUBBLE_SIZE / 2;
-    const bubbleRight = bubbleCenterX + BUBBLE_SIZE / 2;
-    const bubbleTop = bubbleCenterY - BUBBLE_SIZE / 2;
-    const bubbleBottom = bubbleCenterY + BUBBLE_SIZE / 2;
-    const minX = displayBounds.x - bubbleLeft;
-    const maxX = displayBounds.x + displayBounds.width - bubbleRight;
-    const minY = displayBounds.y - bubbleTop;
-    const maxY = displayBounds.y + displayBounds.height - bubbleBottom;
-    const nextX = Math.min(Math.max(bounds.x + delta.deltaX, minX), maxX);
-    const nextY = Math.min(Math.max(bounds.y + delta.deltaY, minY), maxY);
-    win.setPosition(nextX, nextY);
+    const next = clampWindowPositionToDisplay(
+      bounds.x + delta.deltaX,
+      bounds.y + delta.deltaY,
+      bounds.width,
+      bounds.height
+    );
+    win.setPosition(next.x, next.y);
   }
 );
 ipcMain.on("copy-to-clipboard", (_event, text) => {
   clipboard.writeText(text);
+});
+ipcMain.on("debug-log", (_event, entry) => {
+  const normalized = normalizeDebugLogEntry(entry);
+  if (!normalized) return;
+  pushDebugLogs([normalized]);
+});
+ipcMain.on("debug-log-batch", (_event, entries) => {
+  if (!Array.isArray(entries)) return;
+  const normalized = entries.map((entry) => normalizeDebugLogEntry(entry)).filter((entry) => Boolean(entry));
+  pushDebugLogs(normalized);
+});
+ipcMain.handle("debug-log-history", () => debugLogStore);
+ipcMain.on("debug-log-clear", () => {
+  debugLogStore = [];
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send("debug-log-clear");
+  }
 });
 ipcMain.handle("take-screenshot", async () => {
   var _a;
@@ -94,43 +283,117 @@ ipcMain.handle(
     return { x: nextX, y: currentY };
   }
 );
+ipcMain.handle("open-settings", () => {
+  createSettingsWindow();
+  return true;
+});
+ipcMain.handle("app-settings-get", () => appSettings);
+ipcMain.handle("app-settings-update", (_event, patch) => {
+  const updates = sanitizeAppSettingsPatch(patch);
+  if (Object.keys(updates).length === 0) return appSettings;
+  const nextSettings = {
+    ...appSettings,
+    ...updates
+  };
+  appSettings = nextSettings;
+  writeAppSettings(appSettings);
+  if (typeof updates.launchAtLogin === "boolean") {
+    applyLaunchAtLoginSetting(updates.launchAtLogin);
+  }
+  if (typeof updates.trayQuickActions === "boolean") {
+    updateTrayMenu();
+  }
+  return appSettings;
+});
+function createSettingsWindow() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.show();
+    settingsWindow.focus();
+    return;
+  }
+  settingsWindow = new BrowserWindow({
+    width: SETTINGS_WINDOW_WIDTH,
+    height: SETTINGS_WINDOW_HEIGHT,
+    minWidth: 860,
+    minHeight: 600,
+    show: false,
+    resizable: true,
+    autoHideMenuBar: true,
+    backgroundColor: "#0b0c12",
+    webPreferences: {
+      preload: path.join(__dirname$1, "preload.mjs")
+    }
+  });
+  settingsWindow.on("closed", () => {
+    settingsWindow = null;
+  });
+  if (isDev && VITE_DEV_SERVER_URL) {
+    settingsWindow.loadURL(`${VITE_DEV_SERVER_URL}/settings.html`);
+  } else {
+    settingsWindow.loadFile(path.join(RENDERER_DIST, "settings.html"));
+  }
+  settingsWindow.once("ready-to-show", () => {
+    settingsWindow == null ? void 0 : settingsWindow.show();
+  });
+}
 function createWindow() {
   win = new BrowserWindow({
     width: WINDOW_WIDTH,
     height: WINDOW_HEIGHT,
+    show: false,
     transparent: true,
     frame: false,
     alwaysOnTop: true,
-    skipTaskbar: false,
+    skipTaskbar: true,
     resizable: false,
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname$1, "preload.mjs")
     }
   });
-  const { bounds: displayBounds } = screen.getPrimaryDisplay();
-  const [width, height] = win.getSize();
-  const startX = Math.max(0, displayBounds.x + displayBounds.width - width);
-  const startY = Math.max(
-    0,
-    displayBounds.y + Math.round((displayBounds.height - height) / 2)
+  const trayIcon = nativeImage.createFromDataURL(
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACFElEQVR4nNWXO28aQRSFv+tiC/8FOiKXroPkuKeicElFIiXxAxQJS5ZsIStFpHQQhy0SIqVM6YIqPbEUakordPwFii04KXYWsyxRgmFHykirkWYf35l778yegf+9hTfRRu/bOg9/+hAVBRUZh4J9QUHG7gymMiaCkWAgo39eD8ZbE/C5Ex3IaAqOZCDcZTBz/eKY628F7Yuz4O7RAnqdCEFXRj318b/D52MzIxQ0rk6D9QT0OlFR8E3G0w3gydhQUG2dZNOyUoCDf5extwV40t8LytfHaREZAS7sP7c08+V7Qxmlt68f0rGzLMDlPA847rvdP0bAVfuPnOCLzzx79ypeHakIuKWWNxxBMxMBt8n88gBPxp68fxmM5xFwO5wvODIqqRS47dUXHMFhWkC8t/uCI9hfFlDwCEdGYV6E4U2EDHmEJxO1HYD6mwD3S/UJn7ZfBKkinHiEI5gs18DIIxzBaFnAwCMcGYO0AKPvEY6gnxJwXg/Gim2UD/jtx+exL0j/jKDtAY6MdsJMCbg4C+6ch8sTHnZrD0Z1lSFpKPZwecCHgsYiLyPg6jRAUFXs4bYJvxdUw1raHWcEALROgrGgrNjDbWvm5bCWdcUrBQBcHwdjGSVBuGnOBaVVcPjHk1GrFx0ImjKO1llqMtqLBfdoAUm7/BIVZVSEOxsahRnsypgKdzY0BoJ+ss5zb82vm52OfwO1hybXyNXMAwAAAABJRU5ErkJggg=="
   );
-  win.setPosition(startX, startY);
+  const trayInstance = tray ?? new Tray(trayIcon);
+  if (tray) {
+    trayInstance.setImage(trayIcon);
+    trayInstance.removeAllListeners("click");
+  }
+  tray = trayInstance;
+  tray.setToolTip("CUTE HELPER");
+  updateTrayMenu();
+  tray.on("click", () => {
+    toggleOverlayVisibility();
+  });
+  const [width, height] = win.getSize();
+  const startPosition = resolveOverlayStartPosition(width, height);
+  win.setPosition(startPosition.x, startPosition.y);
+  win.on("moved", () => {
+    if (!win || win.isDestroyed()) return;
+    const [x, y] = win.getPosition();
+    scheduleSaveWindowPosition({ x, y });
+  });
+  win.once("ready-to-show", () => {
+    if (!appSettings.startHidden) {
+      win == null ? void 0 : win.show();
+    }
+  });
   win.setIgnoreMouseEvents(true, { forward: true });
   win.webContents.on("did-finish-load", () => {
     win == null ? void 0 : win.webContents.send("main-process-message", (/* @__PURE__ */ new Date()).toLocaleString());
   });
   if (isDev && VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL);
-    win.webContents.openDevTools({ mode: "detach" });
+    if (process.env.CUTE_HELPER_OPEN_DEVTOOLS === "1") {
+      win.webContents.openDevTools({ mode: "detach" });
+    }
   } else {
     win.loadFile(path.join(RENDERER_DIST, "index.html"));
   }
 }
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-    win = null;
+  if (win && !win.isDestroyed()) {
+    win.hide();
   }
 });
 app.on("activate", () => {
@@ -138,7 +401,10 @@ app.on("activate", () => {
     createWindow();
   }
 });
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.whenReady().then(() => {
+  appSettings = readAppSettings();
+  applyLaunchAtLoginSetting(appSettings.launchAtLogin);
   session.defaultSession.setPermissionRequestHandler(
     (_webContents, permission, callback) => {
       if (permission !== "media") {
@@ -155,8 +421,8 @@ app.whenReady().then(() => {
       writePermissionStore(store);
     }
   );
+  createWindow();
 });
-app.whenReady().then(createWindow);
 export {
   MAIN_DIST,
   RENDERER_DIST,

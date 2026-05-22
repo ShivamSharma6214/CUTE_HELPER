@@ -41,4 +41,18 @@ contextBridge.exposeInMainWorld("electronAPI", {
   copyToClipboard(text: string) {
     return ipcRenderer.send("copy-to-clipboard", text);
   },
+  openSettings() {
+    return ipcRenderer.invoke("open-settings");
+  },
+  getAppSettings() {
+    return ipcRenderer.invoke("app-settings-get");
+  },
+  updateAppSettings(patch: {
+    launchAtLogin?: boolean;
+    startHidden?: boolean;
+    trayQuickActions?: boolean;
+    defaultWorkspace?: string;
+  }) {
+    return ipcRenderer.invoke("app-settings-update", patch);
+  },
 });
